@@ -155,6 +155,26 @@ async def create_transcription_job(
     return await _create_job("transcribe", payload, payload["filename"])
 
 
+@app.post("/api/jobs/clone", dependencies=[Depends(require_admin)])
+async def create_clone_job(
+    file: UploadFile = File(...), text: str = Form(...), engine: str = Form(...),
+    ref_text: str = Form(""), language: str = Form(""), consent: bool = Form(False)
+) -> dict[str, Any]:
+    if not consent:
+        raise HTTPException(status_code=400, detail="Permission to use the reference voice is required")
+    if not text.strip() or len(text) > 10000 or not engine.strip():
+        raise HTTPException(status_code=400, detail="Provide text (up to 10000 characters) and a cloning engine ID")
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    if not raw or len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Reference audio must be 1 byte to 8 MiB")
+    return await _create_job("clone", {
+        "text": text, "engine": engine.strip()[:160], "ref_text": ref_text[:10000],
+        "language": language[:20], "filename": Path(file.filename or "reference.wav").name,
+        "content_type": file.content_type or "audio/wav",
+        "audio_b64": base64.b64encode(raw).decode("ascii"),
+    }, "clone.wav")
+
+
 @app.get("/api/jobs/{job_id}", dependencies=[Depends(require_admin)])
 async def get_job(job_id: str) -> dict[str, Any]:
     job = jobs.get(job_id)
@@ -250,7 +270,7 @@ async def worker_socket(websocket: WebSocket) -> None:
                 if not job or job.get("worker_id") != worker_id or job["status"] != "running":
                     continue
                 if message.get("ok") is True:
-                    if job["kind"] == "tts":
+                    if job["kind"] in ("tts", "clone"):
                         try:
                             result_bytes = base64.b64decode(message.get("data_b64") or "", validate=True)
                         except (ValueError, binascii.Error):
