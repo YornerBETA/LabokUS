@@ -97,6 +97,22 @@ async def process_job(message: dict[str, Any], config: dict[str, str]) -> dict[s
             return {"ok": True, "content_type": response.headers.get("content-type", "audio/wav"),
                     "filename": "voxmesh-speech." + str(payload.get("response_format") or "wav"),
                     "data_b64": base64.b64encode(response.content).decode("ascii")}
+        if kind == "clone":
+            raw = base64.b64decode(str(payload.get("audio_b64") or ""), validate=True)
+            if not raw or len(raw) > MAX_AUDIO_BYTES:
+                raise RuntimeError("Reference audio exceeds the 8 MiB limit or is empty")
+            data = {"text": str(payload["text"]), "engine": str(payload["engine"])}
+            for key in ("ref_text", "language"):
+                if payload.get(key):
+                    data[key] = str(payload[key])
+            response = await client.post(base + "/generate", data=data,
+                files={"ref_audio": (str(payload.get("filename") or "reference.wav"), raw,
+                                     str(payload.get("content_type") or "audio/wav"))}, headers=headers)
+            response.raise_for_status()
+            if len(response.content) > 16 * 1024 * 1024:
+                raise RuntimeError("Generated audio exceeds 16 MiB")
+            return {"ok": True, "content_type": response.headers.get("content-type", "audio/wav"),
+                    "filename": "clone.wav", "data_b64": base64.b64encode(response.content).decode("ascii")}
         if kind == "transcribe":
             try:
                 raw = base64.b64decode(str(payload.get("audio_b64") or ""), validate=True)
